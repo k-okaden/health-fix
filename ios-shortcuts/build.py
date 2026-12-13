@@ -9,6 +9,7 @@
 """
 import os
 import plistlib
+import sys
 import uuid
 
 SETTINGS = {
@@ -184,47 +185,47 @@ def emit_day(b, day_ref):
     # 合計・区間数・上限
     t = b.random(var("MIN"), var("MAX"))
     b.setvar("T", out(t))
+    b.setvar("Rem", out(t))
     a = b.math(var("END_H"), "-", var("START_H"))
     a = b.math(out(a), "×", 60)
     b.math(out(a), "÷", var("INTERVAL"), "N")
     b.math(var("INTERVAL"), "×", STEPS_PER_MIN_CAP, "C")
-
-    # 重み（約20%は0、それ以外は60〜100）。「繰り返す」の結果をそのままリストにする
-    r = b.repeat(var("N"))
-    p = b.random(1, 10)
-    g = b.if_(out(p), LE, number=2)
-    b.number(0)
-    b.else_(g)
-    b.random(60, 100)
-    ifres = b.endif(g)
-    b.number(text(out(ifres)))
-    weights = b.end_repeat(r)
-    b.setvar("Weights", out(weights))
-    s = b.add("statistics", "Sum", WFStatisticsOperation="Sum", WFInput=attach(var("Weights")))
-    b.setvar("W", out(s))
     b.number(0, "Done")
-    b.number(0, "R")
     b.number(0, "K")
 
-    # 配分と書き込み（区間番号 K は自前で数える）
-    r = b.repeat_each(var("Weights"))
+    # 区間ごとに「残り歩数 ÷ 残り区間数」の 60〜140% を割り当てる（約20%の区間は0歩、最後の区間は残り全部）
+    r = b.repeat(var("N"))
     b.math(var("K"), "+", 1, "K")
+    a = b.math(var("N"), "-", var("K"))
+    b.math(out(a), "+", 1, "L")
     last = b.math(var("K"), "-", var("N"))
     g = b.if_(out(last), EQ, number=0)
-    b.math(var("T"), "-", var("Done"), "S")
+    b.setvar("S", var("Rem"))
     b.else_(g)
-    a = b.math(var("T"), "×", var("Repeat Item"))
-    a = b.math(out(a), "÷", var("W"))
+    p = b.random(1, 10)
+    g2 = b.if_(out(p), LE, number=2)
+    b.number(0, "S")
+    b.else_(g2)
+    avg = b.math(var("Rem"), "÷", var("L"))
+    f = b.random(60, 140)
+    a = b.math(out(avg), "×", out(f))
+    a = b.math(out(a), "÷", 100)
     a = b.add("round", "Rounded Number", WFInput=attach(out(a)), WFRoundMode="Always Round Down",
               WFRoundTo="Ones Place")
-    b.math(out(a), "+", var("R"), "S")
+    b.setvar("S", out(a))
+    b.endif(g2)
+    # 残りの区間で上限内に収まるよう、最低限必要な歩数を下回らないようにする
+    a = b.math(var("L"), "-", 1)
+    a = b.math(out(a), "×", var("C"))
+    need = b.math(var("Rem"), "-", out(a))
+    short = b.math(out(need), "-", var("S"))
+    g3 = b.if_(out(short), GT, number=0)
+    b.setvar("S", out(need))
+    b.endif(g3)
     b.endif(g)
     over = b.math(var("S"), "-", var("C"))
     g = b.if_(out(over), GT, number=0)
-    b.setvar("R", out(over))
     b.setvar("S", var("C"))
-    b.else_(g)
-    b.number(0, "R")
     b.endif(g)
     off = b.math(var("K"), "-", 1)
     off = b.math(out(off), "×", var("INTERVAL"))
@@ -240,9 +241,9 @@ def emit_day(b, day_ref):
           WFQuantitySampleEndDate=date_field(var("EN")),
           WFSampleEndDate=date_field(var("EN")))
     b.math(var("Done"), "+", var("S"), "Done")
+    b.math(var("Rem"), "-", var("S"), "Rem")
     b.endif(g)
     b.end_repeat(r)
-
     b.notify(var("DayText"), ": ", var("Done"), " 歩を書き込みました")
 
 
@@ -282,8 +283,12 @@ def build_range():
 
 
 def main():
+    # 既定では「health-fix 期間」だけを作る。毎日用も欲しいときは --daily を付ける
     os.makedirs(OUT_DIR, exist_ok=True)
-    for name, wf in ((MAIN_NAME, build_main()), (RANGE_NAME, build_range())):
+    targets = [(RANGE_NAME, build_range())]
+    if "--daily" in sys.argv:
+        targets.append((MAIN_NAME, build_main()))
+    for name, wf in targets:
         path = os.path.join(OUT_DIR, f"{name}.unsigned.shortcut")
         with open(path, "wb") as fp:
             plistlib.dump(wf, fp, fmt=plistlib.FMT_BINARY)
