@@ -24,3 +24,7 @@ gradle assembleDebug
 - 既にアプリ内履歴にある日は重複を避けてスキップ
 
 曜日選択、未実行日の自動補完、記録の編集・削除、Health Connect 上の履歴照合は未実装です。アプリ内履歴は現状端末内の設定ストレージに保存します。
+
+## iPhone 版
+
+iPhone 標準の「ショートカット」アプリで同じ処理を組む手順を [docs/ios-shortcuts.md](docs/ios-shortcuts.md) にまとめています。
