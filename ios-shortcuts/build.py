@@ -20,7 +20,7 @@ SETTINGS = {
 }
 MAIN_NAME = "health-fix"
 RANGE_NAME = "health-fix 期間"
-HISTORY_PATH = "health-fix/history.csv"   # iCloud Drive/Shortcuts/ からの相対パス
+HISTORY_PATH = "health-fix-history.csv"   # iCloud Drive/Shortcuts/ 直下（フォルダがないと「ファイルが存在しません」になるため直下に置く）
 STEPS_PER_MIN_CAP = 180
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
