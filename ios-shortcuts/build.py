@@ -20,7 +20,6 @@ SETTINGS = {
 }
 MAIN_NAME = "health-fix"
 RANGE_NAME = "health-fix 期間"
-HISTORY_PATH = "health-fix-history.csv"   # iCloud Drive/Shortcuts/ 直下（フォルダがないと「ファイルが存在しません」になるため直下に置く）
 STEPS_PER_MIN_CAP = 180
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
@@ -173,17 +172,9 @@ def emit_settings(b):
 
 
 def emit_day(b, day_ref):
-    """day_ref の日の歩数を生成して書き込む。書き込み済みならスキップ。"""
+    """day_ref の日の歩数をランダムに生成して書き込む（ファイルは使わない）。"""
     f = b.format_day(day_ref)
     b.setvar("DayText", out(f))
-
-    # 重複チェック
-    hist = b.add("documentpicker.open", "File", WFGetFilePath=HISTORY_PATH, WFFileErrorIfNotFound=False,
-                 WFShowFilePicker=False)
-    htext = b.add("gettext", "Text", WFTextActionText=text(out(hist)))
-    dup = b.if_(out(htext), CONTAINS, string=text(var("DayText")))
-    b.notify(var("DayText"), " は書き込み済みのためスキップしました")
-    b.else_(dup)
 
     # 開始時刻
     sod = b.adjust_date(day_ref, "Get Start of Day")
@@ -252,12 +243,7 @@ def emit_day(b, day_ref):
     b.endif(g)
     b.end_repeat(r)
 
-    # 履歴と通知
-    line = b.add("gettext", "Text", WFTextActionText=text(
-        var("DayText"), ",", var("Done"), ",", var("START_H"), ",", var("END_H")))
-    b.add("file.append", WFFilePath=HISTORY_PATH, WFInput=attach(out(line)), WFAppendFileWriteMode="Append")
     b.notify(var("DayText"), ": ", var("Done"), " 歩を書き込みました")
-    b.endif(dup)
 
 
 # ---------- health-fix（毎日用）----------
@@ -273,7 +259,7 @@ def build_main():
 # ---------- health-fix 期間（単体で動く）----------
 def build_range():
     b = Builder()
-    b.add("comment", WFCommentActionText="health-fix 期間: 開始日〜終了日の各日の歩数を生成して書き込む（書き込み済みの日と未来日はスキップ）。これ単体で動く。下の数値が設定値。")
+    b.add("comment", WFCommentActionText="health-fix 期間: 開始日〜終了日の各日の歩数を生成して書き込む（未来日はスキップ。同じ日を2回実行すると二重に書き込まれる）。これ単体で動く。下の数値が設定値。")
     emit_settings(b)
     a = b.add("ask", "Provided Input", WFAskActionPrompt="開始日", WFInputType="Date")
     b.setvar("From", out(a))
