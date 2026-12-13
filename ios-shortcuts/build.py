@@ -61,7 +61,13 @@ def num_or_ref(v):
 
 
 def quantity(magnitude, unit):
-    return {"Value": {"Magnitude": num_or_ref(magnitude), "Unit": unit}, "WFSerializationType": "WFQuantityFieldValue"}
+    # Magnitude は WFTextTokenAttachment で包まず、参照をそのまま入れる（包むと「不明な変数」になる）
+    return {"Value": {"Magnitude": magnitude, "Unit": unit}, "WFSerializationType": "WFQuantityFieldValue"}
+
+
+def date_field(ref):
+    # 日付の欄はトークン文字列で渡す（添付形式だと空欄になる）
+    return text(ref)
 
 
 # ---------- アクション ----------
@@ -98,7 +104,7 @@ class Builder:
         return a
 
     def adjust_date(self, date_ref, op, amount=None, unit=None):
-        return self.add("adjustdate", "Adjusted Date", WFDate=attach(date_ref), WFAdjustOperation=op,
+        return self.add("adjustdate", "Adjusted Date", WFDate=date_field(date_ref), WFAdjustOperation=op,
                         WFDuration=quantity(amount, unit) if amount is not None else None)
 
     def notify(self, *parts):
@@ -116,7 +122,7 @@ class Builder:
         self.add("conditional", GroupingIdentifier=gid, WFControlFlowMode=1)
 
     def endif(self, gid):
-        self.add("conditional", GroupingIdentifier=gid, WFControlFlowMode=2)
+        return self.add("conditional", "If Result", GroupingIdentifier=gid, WFControlFlowMode=2)
 
     def repeat(self, count_ref):
         gid = str(uuid.uuid4()).upper()
@@ -130,7 +136,16 @@ class Builder:
 
     def end_repeat(self, handle):
         ident, gid = handle
-        self.add(ident, GroupingIdentifier=gid, WFControlFlowMode=2)
+        return self.add(ident, "Repeat Results", GroupingIdentifier=gid, WFControlFlowMode=2)
+
+    def format_day(self, date_ref):
+        return self.add("format.date", "Formatted Date", WFDateFormatStyle="Custom", WFDateFormat="yyyy-MM-dd",
+                        WFTimeFormatStyle="None", WFDate=date_field(date_ref))
+
+    def days_between(self, from_ref, to_ref):
+        """to − from を日数で返す。"""
+        return self.add("gettimebetweendates", "Time Between Dates", WFInput=date_field(to_ref),
+                        WFTimeUntilFromDate=date_field(from_ref), WFTimeUntilUnit="Days")
 
     def build(self, accepts_input=False):
         for a in self.actions:
@@ -151,35 +166,27 @@ class Builder:
         }
 
 
-# ---------- health-fix（本体）----------
-def build_main():
-    b = Builder()
-    b.add("comment", WFCommentActionText="health-fix: 入力なし→今日、入力（yyyy-MM-dd）→その日の歩数を生成してヘルスケアに書き込む。下の数値が設定値。")
+# ---------- 1日分の生成・書き込み（共通）----------
+def emit_settings(b):
     for key, value in SETTINGS.items():
         b.number(value, key)
 
-    # 対象日
-    g = b.if_({"Type": "ExtensionInput"}, HAS_VALUE)
-    d = b.add("detect.date", "Dates", WFInput=attach({"Type": "ExtensionInput"}))
-    b.setvar("Day", out(d))
-    b.else_(g)
-    b.setvar("Day", {"Type": "CurrentDate"})
-    b.endif(g)
-    f = b.add("format.date", "Formatted Date", WFDateFormatStyle="Custom", WFDateFormat="yyyy-MM-dd",
-              WFTimeFormatStyle="None", WFDate=attach(var("Day")))
+
+def emit_day(b, day_ref):
+    """day_ref の日の歩数を生成して書き込む。書き込み済みならスキップ。"""
+    f = b.format_day(day_ref)
     b.setvar("DayText", out(f))
 
     # 重複チェック
     hist = b.add("documentpicker.open", "File", WFGetFilePath=HISTORY_PATH, WFFileErrorIfNotFound=False,
                  WFShowFilePicker=False)
     htext = b.add("gettext", "Text", WFTextActionText=text(out(hist)))
-    g = b.if_(out(htext), CONTAINS, string=text(var("DayText")))
+    dup = b.if_(out(htext), CONTAINS, string=text(var("DayText")))
     b.notify(var("DayText"), " は書き込み済みのためスキップしました")
-    b.add("exit")
-    b.endif(g)
+    b.else_(dup)
 
     # 開始時刻
-    sod = b.adjust_date(var("Day"), "Get Start of Day")
+    sod = b.adjust_date(day_ref, "Get Start of Day")
     base = b.adjust_date(out(sod), "Add", var("START_H"), "hr")
     b.setvar("Base", out(base))
 
@@ -191,25 +198,27 @@ def build_main():
     b.math(out(a), "÷", var("INTERVAL"), "N")
     b.math(var("INTERVAL"), "×", STEPS_PER_MIN_CAP, "C")
 
-    # 重み（約20%は0、それ以外は60〜100）
+    # 重み（約20%は0、それ以外は60〜100）。「繰り返す」の結果をそのままリストにする
     r = b.repeat(var("N"))
     p = b.random(1, 10)
     g = b.if_(out(p), LE, number=2)
-    z = b.number(0)
-    b.add("appendvariable", WFVariableName="Weights", WFInput=attach(out(z)))
+    b.number(0)
     b.else_(g)
-    w = b.random(60, 100)
-    b.add("appendvariable", WFVariableName="Weights", WFInput=attach(out(w)))
-    b.endif(g)
-    b.end_repeat(r)
+    b.random(60, 100)
+    ifres = b.endif(g)
+    b.number(text(out(ifres)))
+    weights = b.end_repeat(r)
+    b.setvar("Weights", out(weights))
     s = b.add("statistics", "Sum", WFStatisticsOperation="Sum", WFInput=attach(var("Weights")))
     b.setvar("W", out(s))
     b.number(0, "Done")
     b.number(0, "R")
+    b.number(0, "K")
 
-    # 配分と書き込み
+    # 配分と書き込み（区間番号 K は自前で数える）
     r = b.repeat_each(var("Weights"))
-    last = b.math(var("Repeat Index"), "-", var("N"))
+    b.math(var("K"), "+", 1, "K")
+    last = b.math(var("K"), "-", var("N"))
     g = b.if_(out(last), EQ, number=0)
     b.math(var("T"), "-", var("Done"), "S")
     b.else_(g)
@@ -226,7 +235,7 @@ def build_main():
     b.else_(g)
     b.number(0, "R")
     b.endif(g)
-    off = b.math(var("Repeat Index"), "-", 1)
+    off = b.math(var("K"), "-", 1)
     off = b.math(out(off), "×", var("INTERVAL"))
     st = b.adjust_date(var("Base"), "Add", out(off), "min")
     b.setvar("ST", out(st))
@@ -236,9 +245,9 @@ def build_main():
     b.add("health.quantity.log", "Health Sample",
           WFQuantitySampleType="Steps",
           WFQuantitySampleQuantity=quantity(var("S"), "count"),
-          WFQuantitySampleDate=attach(var("ST")),
-          WFQuantitySampleEndDate=attach(var("EN")),
-          WFSampleEndDate=attach(var("EN")))
+          WFQuantitySampleDate=date_field(var("ST")),
+          WFQuantitySampleEndDate=date_field(var("EN")),
+          WFSampleEndDate=date_field(var("EN")))
     b.math(var("Done"), "+", var("S"), "Done")
     b.endif(g)
     b.end_repeat(r)
@@ -248,32 +257,39 @@ def build_main():
         var("DayText"), ",", var("Done"), ",", var("START_H"), ",", var("END_H")))
     b.add("file.append", WFFilePath=HISTORY_PATH, WFInput=attach(out(line)), WFAppendFileWriteMode="Append")
     b.notify(var("DayText"), ": ", var("Done"), " 歩を書き込みました")
-    return b.build(accepts_input=True)
+    b.endif(dup)
 
 
-# ---------- health-fix 期間 ----------
+# ---------- health-fix（毎日用）----------
+def build_main():
+    b = Builder()
+    b.add("comment", WFCommentActionText="health-fix: 今日の歩数を生成してヘルスケアに書き込む。オートメーションから毎日実行する。下の数値が設定値。")
+    emit_settings(b)
+    b.setvar("Day", {"Type": "CurrentDate"})
+    emit_day(b, var("Day"))
+    return b.build()
+
+
+# ---------- health-fix 期間（単体で動く）----------
 def build_range():
     b = Builder()
-    b.add("comment", WFCommentActionText="開始日〜終了日の各日について health-fix を実行する（書き込み済みの日と未来日はスキップ）。")
+    b.add("comment", WFCommentActionText="health-fix 期間: 開始日〜終了日の各日の歩数を生成して書き込む（書き込み済みの日と未来日はスキップ）。これ単体で動く。下の数値が設定値。")
+    emit_settings(b)
     a = b.add("ask", "Provided Input", WFAskActionPrompt="開始日", WFInputType="Date")
     b.setvar("From", out(a))
     a = b.add("ask", "Provided Input", WFAskActionPrompt="終了日", WFInputType="Date")
     b.setvar("To", out(a))
-    days = b.add("gettimebetweendates", "Time Between Dates", WFInput=attach(var("To")),
-                 WFTimeUntilFromDate=attach(var("From")), WFTimeUntilUnit="Days")
+    days = b.days_between(var("From"), var("To"))
     cnt = b.math(out(days), "+", 1)
+    b.number(0, "I")
     r = b.repeat(out(cnt))
-    off = b.math(var("Repeat Index"), "-", 1)
+    b.math(var("I"), "+", 1, "I")
+    off = b.math(var("I"), "-", 1)
     d = b.adjust_date(var("From"), "Add", out(off), "days")
     b.setvar("D", out(d))
-    past = b.add("gettimebetweendates", "Time Between Dates", WFInput=attach({"Type": "CurrentDate"}),
-                 WFTimeUntilFromDate=attach(var("D")), WFTimeUntilUnit="Days")
+    past = b.days_between(var("D"), {"Type": "CurrentDate"})
     g = b.if_(out(past), GE, number=0)
-    f = b.add("format.date", "Formatted Date", WFDateFormatStyle="Custom", WFDateFormat="yyyy-MM-dd",
-              WFTimeFormatStyle="None", WFDate=attach(var("D")))
-    b.add("runworkflow", WFWorkflowName=MAIN_NAME,
-          WFWorkflow={"workflowName": MAIN_NAME, "isSelf": False},
-          WFInput=attach(out(f)), WFShowWorkflow=False)
+    emit_day(b, var("D"))
     b.endif(g)
     b.end_repeat(r)
     return b.build()
